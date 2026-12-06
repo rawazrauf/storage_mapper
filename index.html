@@ -418,6 +418,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
     <h2>Submit Changeset to OSM</h2>
     <p>Submitting <strong id="modal-count" style="color:#f59e0b">0</strong> changes as a single changeset tagged <strong style="color:#f59e0b">#StorageMapper</strong>.</p>
     <div class="modal-cs">
+      <span id="modal-country">Iraq</span>
       <span class="k">comment:</span> Storage tank content tagging via #StorageMapper — Iraq<br>
       <span class="k">hashtags:</span> #StorageMapper<br>
       <span class="k">created_by:</span> StorageMapper
@@ -434,7 +435,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 <script>
 // ── BUILD ─────────────────────────────────────────────────────────────────────
 // Bump on every commit. Shown in the header + console so a cached copy is obvious.
-const BUILD = '2026-12-06.1';
+const BUILD = '2026-12-06.2';
 
 // ── CONFIG ────────────────────────────────────────────────────────────────────
 // Countries: iso2 drives the Overpass area filter, iso3 the border GeoJSON used
@@ -469,7 +470,7 @@ const CONTENT_OPTS = [
   { val:'fuel',    label:'Fuel',    color:'#e05555' },
   { val:'gas',     label:'Gas',     color:'#3db88a' },
   { val:'LNG',     label:'LNG',     color:'#4a9edd' },
-  { val:'lpg',     label:'lpg',     color:'#a060e0' },
+  { val:'lpg',     label:'LPG',     color:'#a060e0' },
   { val:'water',   label:'Water',   color:'#5bb8e8' },
   { val:'unknown', label:'Unknown', color:'#6b7280' },
 ];
@@ -1457,6 +1458,7 @@ function openModal(){
   document.getElementById('modal-error').style.display='none';
   document.getElementById('modal-progress').style.display='none';
   document.getElementById('modal-overlay').style.display='flex';
+  document.getElementById('modal-country').textContent = COUNTRIES[currentCountry].name;
 }
 function closeModal(){ document.getElementById('modal-overlay').style.display='none'; }
 
