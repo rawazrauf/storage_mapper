@@ -330,7 +330,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
           <option value="fuel">Fuel</option>
           <option value="gas">Gas</option>
           <option value="LNG">LNG</option>
-          <option value="lpg">lpg</option>
+          <option value="lpg">LPG</option>
           <option value="water">Water</option>
         </select>
         <div id="filter-count" class="filter-count">— tanks match</div>
@@ -864,7 +864,7 @@ function matchesFilter(el){
 function setReviewFilter(val){
   reviewFilter=val; lastReviewedId=null; updateFilterCount();
   const pill=document.getElementById('mob-filter-label');
-  if(pill){ const labels={all:'All',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',lpg:'lpg',water:'Water'}; pill.textContent=labels[val]||'All'; }
+  if(pill){ const labels={all:'All',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',lpg:'LPG',water:'Water'}; pill.textContent=labels[val]||'All'; }
 }
 function updateFilterCount(){
   const el=document.getElementById('filter-count'); if(!el) return;
@@ -1473,7 +1473,7 @@ async function submitChangeset(){
     prog.textContent='① Opening changeset…';
     const csRes=await fetch(`${OSM_API}/changeset/create`,{method:'PUT',headers,body:`<osm><changeset>
       <tag k="created_by" v="StorageMapper"/>
-      <tag k="comment" v="Storage tank content tagging via #StorageMapper — Iraq"/>
+      <tag k="comment" v="Storage tank content tagging via #StorageMapper - ${COUNTRIES[currentCountry].name}"/>
       <tag k="hashtags" v="#StorageMapper"/>
       <tag k="source" v="local_knowledge;osm_data"/>
     </changeset></osm>`});
