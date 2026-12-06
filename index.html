@@ -330,7 +330,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
           <option value="fuel">Fuel</option>
           <option value="gas">Gas</option>
           <option value="LNG">LNG</option>
-          <option value="LPG">LPG</option>
+          <option value="lpg">lpg</option>
           <option value="water">Water</option>
         </select>
         <div id="filter-count" class="filter-count">— tanks match</div>
@@ -434,7 +434,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 <script>
 // ── BUILD ─────────────────────────────────────────────────────────────────────
 // Bump on every commit. Shown in the header + console so a cached copy is obvious.
-const BUILD = '2026-11-26.1';
+const BUILD = '2026-12-06.1';
 
 // ── CONFIG ────────────────────────────────────────────────────────────────────
 // Countries: iso2 drives the Overpass area filter, iso3 the border GeoJSON used
@@ -469,7 +469,7 @@ const CONTENT_OPTS = [
   { val:'fuel',    label:'Fuel',    color:'#e05555' },
   { val:'gas',     label:'Gas',     color:'#3db88a' },
   { val:'LNG',     label:'LNG',     color:'#4a9edd' },
-  { val:'LPG',     label:'LPG',     color:'#a060e0' },
+  { val:'lpg',     label:'lpg',     color:'#a060e0' },
   { val:'water',   label:'Water',   color:'#5bb8e8' },
   { val:'unknown', label:'Unknown', color:'#6b7280' },
 ];
@@ -481,7 +481,7 @@ const CONTENT_ICONS = {
   fuel:    '<path d="M3 22V8l9-6 9 6v14H3z"/><path d="M9 22V12h6v10"/>',
   gas:     '<path d="M12 2a10 10 0 100 20A10 10 0 0012 2z"/><polyline points="12 6 12 12 16 14"/>',
   LNG:     '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
-  LPG:     '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  lpg:     '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   water:   '<path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z"/>',
   unknown: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
 };
@@ -864,7 +864,7 @@ function matchesFilter(el){
 function setReviewFilter(val){
   reviewFilter=val; lastReviewedId=null; updateFilterCount();
   const pill=document.getElementById('mob-filter-label');
-  if(pill){ const labels={all:'All',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',LPG:'LPG',water:'Water'}; pill.textContent=labels[val]||'All'; }
+  if(pill){ const labels={all:'All',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',lpg:'lpg',water:'Water'}; pill.textContent=labels[val]||'All'; }
 }
 function updateFilterCount(){
   const el=document.getElementById('filter-count'); if(!el) return;
@@ -1433,7 +1433,7 @@ function handleMobNext(e) {
   nextUnreviewedTank();
 }
 function handleMobFilter(e) {
-  const order=['all','untagged','oil','fuel','gas','LNG','LPG','water'];
+  const order=['all','untagged','oil','fuel','gas','LNG','lpg','water'];
   const next=order[(order.indexOf(reviewFilter)+1)%order.length];
   setReviewFilter(next);
   const sel=document.getElementById('review-filter'); if(sel) sel.value=next;
