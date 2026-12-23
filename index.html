@@ -258,6 +258,15 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 .pu-osm-link { display: block; padding: 7px 10px; border-top: 1px solid #1f2937; font-size: 10px; font-weight: 700; color: #60a5fa; text-decoration: none; }
 .pu-osm-link:hover { color: #93c5fd; background: #111827; }
 
+/* missing-tank candidates */
+.cand-size { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 13px; font-weight: 700; color: #f3f4f6; }
+.cand-size button { width: 44px; height: 40px; border-radius: 8px; border: 1px solid #374151; background: #111827; color: #f3f4f6; font-size: 20px; font-weight: 700; cursor: pointer; font-family: inherit; touch-action: manipulation; }
+.cand-hint { font-size: 10px; color: #9ca3af; margin-bottom: 10px; line-height: 1.4; }
+.cand-handle { display: flex; align-items: center; justify-content: center; cursor: move; }
+.cand-handle::after { content: ''; width: 10px; height: 10px; border-radius: 50%; background: #f472b6; border: 2px solid #fff; box-shadow: 0 0 4px rgba(0,0,0,.8); }
+.cand-row { display: flex; gap: 6px; margin-top: 8px; }
+.cand-row .btn { flex: 1; padding: 9px 6px; }
+
 /* live-verify banner */
 .pu-verify { border-radius: 8px; padding: 8px 10px; font-size: 11px; line-height: 1.4; margin-bottom: 10px; }
 .pu-verify.warn { background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.4); color: #fcd34d; }
@@ -326,6 +335,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
         <div class="section-label">Review Filter</div>
         <select id="review-filter" onchange="setReviewFilter(this.value)" class="sel-input">
           <option value="all">All tanks</option>
+          <option value="missing">Missing tanks (candidates)</option>
           <option value="untagged">Untagged only</option>
           <option value="oil">Oil</option>
           <option value="fuel">Fuel</option>
@@ -335,6 +345,19 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
           <option value="water">Water</option>
         </select>
         <div id="filter-count" class="filter-count">— tanks match</div>
+      </div>
+      <div class="section">
+        <div class="section-label">Missing Tanks</div>
+        <div id="cand-status" class="filter-count" style="margin-top:0">No candidate file loaded.</div>
+        <div class="cand-row">
+          <button class="btn btn-amber" id="cand-review" onclick="startCandidateReview()" style="display:none">Review</button>
+          <button class="btn btn-ghost" onclick="document.getElementById('cand-file').click()">Load file…</button>
+        </div>
+        <div class="cand-row">
+          <button class="btn btn-ghost" id="cand-restore" onclick="restoreRejected()" style="display:none"></button>
+          <button class="btn btn-ghost" id="cand-remove" onclick="removeCandidateFile()" style="display:none">Remove file</button>
+        </div>
+        <input type="file" id="cand-file" style="display:none" onchange="importCandidateFile(this)">
       </div>
       <div class="section">
         <div class="section-label">Stats</div>
@@ -370,6 +393,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
         <div class="section-label">Content Legend</div>
         <div class="legend-list" id="legend-list">
           <div class="legend-row"><span>Untagged</span><span class="legend-dot" style="background:#4b5563;border:1px solid #6b7280"></span></div>
+          <div class="legend-row"><span>Possible missing tank</span><span class="legend-dot" style="border:2px dashed #f472b6"></span></div>
           <div class="legend-row"><span>Staged change</span><span class="legend-dot" style="background:#f59e0b;border:2px solid #fff"></span></div>
         </div>
       </div>
@@ -419,7 +443,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
     <h2>Submit Changeset to OSM</h2>
     <p>Submitting <strong id="modal-count" style="color:#f59e0b">0</strong> changes as a single changeset tagged <strong style="color:#f59e0b">#StorageMapper</strong>.</p>
    <div class="modal-cs">
-      <span class="k">comment:</span> Storage tank content tagging via #StorageMapper - <span id="modal-country">Iraq</span><br>
+      <span class="k">comment:</span> <span id="modal-comment"></span><br>
       <span class="k">hashtags:</span> #StorageMapper<br>
       <span class="k">created_by:</span> StorageMapper
     </div>
@@ -435,7 +459,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 <script>
 // ── BUILD ─────────────────────────────────────────────────────────────────────
 // Bump on every commit. Shown in the header + console so a cached copy is obvious.
-const BUILD = '2026-12-23.2';
+const BUILD = '2026-12-23.3';
 
 // ── CONFIG ────────────────────────────────────────────────────────────────────
 // Countries: iso2 drives the Overpass area filter, iso3 the border GeoJSON used
@@ -506,6 +530,8 @@ let currentBaseMapIdx = 0;
 let reviewFilter = 'all';
 let lastReviewedId = null;
 let borderLayer = null;
+let allTankShapes = [];   // every mapped tank {lat,lng,r}, including ones hidden from review
+let candidates = [], candLayer = null, candEdit = null, candFromFile = false;
 window._countryGeoJSON = null;
 
 // ── PKCE HELPERS ──────────────────────────────────────────────────────────────
@@ -718,6 +744,7 @@ window.onload = function() {
   buildLegend();
   restoreStaged();
   loadTanks();
+  loadCandidates();
 };
 // iOS back-forward cache can restore the page without firing onload.
 window.addEventListener('pageshow', function(e){ if(e.persisted) completeSameTabIfReturning(); });
@@ -856,14 +883,17 @@ function setCountry(key) {
   currentCountry=key;
   try { localStorage.setItem('sm_country', key); } catch(e){}
   lastReviewedId=null;
+  if(map) map.closePopup();
   const c=COUNTRIES[key];
   if(map) map.setView(c.center, c.zoom);
   loadCountryBorder();
   loadTanks();
+  loadCandidates();
 }
 
 // ── REVIEW FILTER ──────────────────────────────────────────────────────────────
 function matchesFilter(el){
+  if(reviewFilter==='missing')  return false; // candidates are not mapped tanks
   const content=normContent((el.tags||{}).content);
   if(reviewFilter==='all')      return true;
   if(reviewFilter==='untagged') return !content;
@@ -872,10 +902,11 @@ function matchesFilter(el){
 function setReviewFilter(val){
   reviewFilter=val; lastReviewedId=null; updateFilterCount();
   const pill=document.getElementById('mob-filter-label');
-  if(pill){ const labels={all:'All',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',LPG:'LPG',water:'Water'}; pill.textContent=labels[val]||'All'; }
+  if(pill){ const labels={all:'All',missing:'Missing',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',LPG:'LPG',water:'Water'}; pill.textContent=labels[val]||'All'; }
 }
 function updateFilterCount(){
   const el=document.getElementById('filter-count'); if(!el) return;
+  if(reviewFilter==='missing'){ el.textContent=`${openCandidates().length} candidates to review`; return; }
   if(!tankFeatures.length){ el.textContent='— tanks match'; return; }
   const matching=tankFeatures.filter(matchesFilter).length;
   const remaining=tankFeatures.filter(e=>matchesFilter(e)&&!getStagedChange(e.type,e.id)&&!(e.tags||{}).check_date).length;
@@ -887,6 +918,7 @@ function togglePeek() { setPeek(!peekActive); }
 function setPeek(on) {
   peekActive=on;
   if(tanksLayer) tanksLayer.eachLayer(l=>l.setStyle({fillOpacity:on?0:.5,opacity:on?0:1}));
+  if(candLayer) candLayer.eachLayer(l=>l.setStyle&&l.setStyle({opacity:on?0:1}));
   if(iconLayer) renderIconsAndLabels(); // peek hides icons and labels too
   // Desktop Leaflet control
   const btn=document.getElementById('peek-btn'), lbl=document.getElementById('peek-label');
@@ -952,6 +984,7 @@ out geom tags;`;
     area=Math.abs(area)/2*(111320**2)*cosLat;
     return perim>0?(4*Math.PI*area)/(perim**2):0;
   }
+  allTankShapes = data.elements.filter(el=>el.geometry&&el.geometry.length>=3).map(el=>shapeOf(el.geometry));
   let elements = data.elements.filter(el=>el.geometry&&el.geometry.length>=3&&circularity(el.geometry)>=0.75);
 
   // Client-side point-in-polygon: remove any tank whose centroid falls outside the
@@ -992,7 +1025,7 @@ out geom tags;`;
   }
   loaderTxt.textContent=`Loaded ${tankFeatures.length} tanks in ${COUNTRIES[currentCountry].name}${freshMsg}`;
   setTimeout(()=>{loaderBox.style.display='none';},2500);
-  renderTanks(); updateStats(); updateFilterCount();
+  renderTanks(); updateStats(); updateFilterCount(); renderCandidates();
 }
 
 // ── RENDER ────────────────────────────────────────────────────────────────────
@@ -1055,6 +1088,7 @@ function renderIconsAndLabels() {
 }
 
 function refreshMarker(type,id) {
+  if(isCandId(id)){ renderCandidates(); return; }
   const el=tankFeatures.find(e=>e.type===type&&e.id===id);
   if(!el||!el._marker) return;
   const staged=getStagedChange(type,id);
@@ -1382,21 +1416,21 @@ function refreshDrawer(){
 
   const list=document.getElementById('chip-list'); list.innerHTML='';
   stagedChanges.forEach(c=>{
-    const dotColor=c.action==='new'?'#3db88a':c.action==='change'?'#e8922a':c.action==='delete'?'#ef4444':c.action==='fixme'?'#f97316':'#4a9edd';
+    const dotColor=c.action==='create'?'#f472b6':c.action==='new'?'#3db88a':c.action==='change'?'#e8922a':c.action==='delete'?'#ef4444':c.action==='fixme'?'#f97316':'#4a9edd';
     const chip=document.createElement('div'); chip.className='chip';
     const dot=document.createElement('span'); dot.className='chip-dot'; dot.style.background=dotColor;
-    const idspan=document.createElement('span'); idspan.style.color='#6b7280'; idspan.textContent=c.osm_type[0]+'·'+c.osm_id;
+    const idspan=document.createElement('span'); idspan.style.color='#6b7280'; idspan.textContent=c.action==='create'?'new tank':c.osm_type[0]+'·'+c.osm_id;
     const val=document.createElement('span');
     if(c.action==='delete'){val.style.cssText='color:#f87171;text-decoration:line-through';val.textContent=c.old_content;}
     else if(c.action==='fixme'){val.style.color='#f97316';val.textContent='fixme: not a tank';}
-    else val.textContent=c.new_content;
+    else val.textContent=c.new_content||(c.action==='create'?`⌀${c.diam}m`:'');
     const del=document.createElement('span'); del.className='chip-del'; del.textContent='×';
     del.addEventListener('click',e=>{e.stopPropagation();removeStaged(c.osm_type,c.osm_id);});
     chip.appendChild(dot); chip.appendChild(idspan); chip.appendChild(val);
     if(c.action==='delete'){const arr=document.createElement('span');arr.style.color='rgba(248,113,113,.6)';arr.textContent='→ ∅';chip.appendChild(arr);}
     else if(c.old_content&&c.old_content!==c.new_content){const old=document.createElement('span');old.style.color='#4b5563';old.textContent='← '+c.old_content;chip.appendChild(old);}
     chip.appendChild(del);
-    chip.addEventListener('click',e=>{if(e.target===del)return;const el=tankFeatures.find(f=>f.type===c.osm_type&&f.id===c.osm_id);if(el)map.setView([el._lat,el._lng],Math.max(map.getZoom(),15));});
+    chip.addEventListener('click',e=>{if(e.target===del)return;if(c.action==='create'){map.setView([c.lat,c.lng],18);return;}const el=tankFeatures.find(f=>f.type===c.osm_type&&f.id===c.osm_id);if(el)map.setView([el._lat,el._lng],Math.max(map.getZoom(),15));});
     list.appendChild(chip);
   });
   updateStats();
@@ -1438,6 +1472,7 @@ function buildLegend(){
 
 // ── NEXT UNREVIEWED ───────────────────────────────────────────────────────────
 function nextUnreviewedTank(){
+  if(reviewFilter==='missing'){ nextCandidate(); return; }
   if(!tankFeatures.length) return;
 
   // All pools respect the active Review Filter (content type / untagged / all).
@@ -1470,6 +1505,215 @@ function nextUnreviewedTank(){
   setTimeout(() => openTankPopup(el), isMobile ? 600 : 300);
 }
 
+// ── MISSING-TANK CANDIDATES ───────────────────────────────────────────────────
+// Reviews the GeoJSON that iraq_missing_tanks_pilot.ipynb exports. A file named
+// <iso2>_missing_tanks.geojson next to this page loads automatically; a file
+// picked on the device takes priority and is remembered in this browser.
+// Nothing is added to OSM until a person confirms the tank and submits.
+const CAND_COLOR='#f472b6';
+const candIso=()=>COUNTRIES[currentCountry].iso2;
+const isCandId=id=>String(id).startsWith('cand:');
+function readStore(k,def){ try { return JSON.parse(localStorage.getItem(k))||def; } catch(e){ return def; } }
+function writeStore(k,v){ try { localStorage.setItem(k,JSON.stringify(v)); return true; } catch(e){ return false; } }
+// Past decisions as [lat,lng,'rejected'|'added'], matched by distance so that
+// they still apply when a new sweep moves a candidate by a metre or two.
+const candDone=()=>readStore('sm_cand_done_'+candIso(),[]);
+function markCandDone(c,what){ const d=candDone(); d.push([c.lat,c.lng,what]); writeStore('sm_cand_done_'+candIso(),d); }
+
+function distM(aLat,aLng,bLat,bLng){ return Math.hypot((aLat-bLat)*111320,(aLng-bLng)*111320*Math.cos(aLat*Math.PI/180)); }
+function shapeOf(geometry){ // centre + radius of a closed ring
+  const a=geometry[0], z=geometry[geometry.length-1];
+  const pts=a.lat===z.lat&&a.lon===z.lon?geometry.slice(0,-1):geometry, n=pts.length;
+  return { lat:pts.reduce((s,p)=>s+p.lat,0)/n, lng:pts.reduce((s,p)=>s+p.lon,0)/n, r:calcDiameter(geometry)/2 };
+}
+// Neighbouring tanks never overlap, so clearly overlapping circles are one tank.
+const sameTank=(a,b)=>distM(a.lat,a.lng,b.lat,b.lng) < 0.7*(a.r+b.r);
+const tankRing=(lat,lng,diam,n=20)=>Array.from({length:n},(_,i)=>{ const t=2*Math.PI*i/n, r=diam/2/111320;
+  return [+(lat+r*Math.sin(t)).toFixed(7), +(lng+r*Math.cos(t)/Math.cos(lat*Math.PI/180)).toFixed(7)]; });
+
+function parseCandidates(gj){
+  const out=[];
+  ((gj&&gj.features)||[]).forEach(f=>{
+    const g=f.geometry||{}, p=f.properties||{}; let lat,lng,d=+p.est_diam_m||0;
+    if(g.type==='Point') [lng,lat]=g.coordinates;
+    else if(g.type==='Polygon'){ const geo=g.coordinates[0].map(c=>({lon:c[0],lat:c[1]})), s=shapeOf(geo); lat=s.lat; lng=s.lng; d=d||s.r*2; }
+    if(!isFinite(lat)||!isFinite(lng)||Math.abs(lat)>85||Math.abs(lng)>180) return;
+    out.push([+lat.toFixed(6),+lng.toFixed(6),Math.round(Math.min(150,Math.max(3,d||10))),+p.score||0,p.cluster_id==null?-1:+p.cluster_id]);
+  });
+  return out;
+}
+function setCandidates(rows){
+  candidates=rows.map(([lat,lng,diam,score,farm])=>({ id:`cand:${lat.toFixed(5)},${lng.toFixed(5)}`, lat, lng, diam, r:diam/2, score, farm }));
+  // Work farm by farm (best farm first) so that review doesn't hop around the map.
+  const best={}; candidates.forEach(c=>{ best[c.farm]=Math.max(best[c.farm]||0,c.score); });
+  candidates.sort((a,b)=>best[b.farm]-best[a.farm]||a.farm-b.farm||b.score-a.score);
+  renderCandidates();
+}
+async function loadCandidates(){
+  const country=currentCountry, stored=readStore('sm_cands_'+candIso(),null);
+  candFromFile=!!stored; setCandidates(stored||[]);
+  if(stored) return;
+  try {
+    const res=await fetch(`${candIso().toLowerCase()}_missing_tanks.geojson`,{cache:'no-cache'});
+    if(!res.ok) return; // no file for this country
+    const rows=parseCandidates(await res.json());
+    if(country===currentCountry&&!candFromFile) setCandidates(rows);
+  } catch(e){ console.warn('[candidates]',e.message); }
+}
+async function importCandidateFile(input){
+  const file=input.files[0]; input.value=''; if(!file) return;
+  let gj,rows;
+  try { gj=JSON.parse(await file.text()); rows=parseCandidates(gj); } catch(e){ rows=[]; }
+  if(!rows.length){ alert('No tank candidates found in that file. Pick the .geojson that the notebook exports.'); return; }
+  const iso=gj.properties&&gj.properties.country, key=Object.keys(COUNTRIES).find(k=>COUNTRIES[k].iso2===iso);
+  if(key&&key!==currentCountry){ alert(`That file is for ${COUNTRIES[key].name}. Switch to that country first, then load it.`); return; }
+  if(!writeStore('sm_cands_'+candIso(),rows)) alert('Loaded, but this browser could not save the file. You will need to load it again after a refresh.');
+  candFromFile=true; setCandidates(rows);
+}
+function removeCandidateFile(){
+  if(!confirm('Remove the loaded candidate file? Your review decisions are kept.')) return;
+  try { localStorage.removeItem('sm_cands_'+candIso()); } catch(e){}
+  map.closePopup(); loadCandidates();
+}
+function restoreRejected(){
+  writeStore('sm_cand_done_'+candIso(),candDone().filter(d=>d[2]!=='rejected')); renderCandidates();
+}
+
+// Candidates not yet decided and not already mapped.
+function visibleCandidates(){
+  const done=candDone();
+  return candidates.filter(c=>!c.mapped
+    && !done.some(d=>Math.abs(d[0]-c.lat)<0.001&&distM(d[0],d[1],c.lat,c.lng)<Math.max(4,c.r*0.5))
+    && !allTankShapes.some(t=>Math.abs(t.lat-c.lat)<0.003&&sameTank(t,c)));
+}
+const openCandidates=()=>visibleCandidates().filter(c=>!getStagedChange('way',c.id));
+function renderCandidates(){
+  if(!map) return;
+  if(candLayer) map.removeLayer(candLayer);
+  candLayer=L.layerGroup().addTo(map);
+  visibleCandidates().forEach(c=>{
+    const st=getStagedChange('way',c.id), at=candEdit&&candEdit.c===c?candEdit:st||c; // keep an edit in progress
+    c._marker=L.polygon(tankRing(at.lat,at.lng,at.diam),{color:st?'#fff':CAND_COLOR,weight:2.5,dashArray:'5,5',opacity:peekActive?0:1,
+      fillColor:st?(CONTENT_COLOR[st.new_content]||CAND_COLOR):CAND_COLOR,fillOpacity:st?.45:.05}).on('click',()=>openCandidate(c)).addTo(candLayer);
+  });
+  const open=openCandidates().length, rejected=candDone().filter(d=>d[2]==='rejected').length;
+  const show=(id,on)=>{ document.getElementById(id).style.display=on?'':'none'; };
+  document.getElementById('cand-status').textContent=candidates.length?`${open} to review · ${candidates.length} in file`:'No candidate file loaded.';
+  show('cand-review',open); show('cand-remove',candFromFile); show('cand-restore',rejected);
+  document.getElementById('cand-restore').textContent=`Restore ${rejected} rejected`;
+  updateFilterCount();
+}
+function startCandidateReview(){
+  setReviewFilter('missing'); document.getElementById('review-filter').value='missing';
+  if(document.getElementById('sidebar').classList.contains('open')) toggleSidebar();
+  nextCandidate();
+}
+function nextCandidate(){
+  const open=openCandidates();
+  if(!open.length){ map.closePopup(); alert(candidates.length?'No candidates left to review.':'No candidate file loaded. Open the menu and tap "Load file…".'); return; }
+  let c=open.find(x=>!x.skipped);
+  if(!c){ open.forEach(x=>{ x.skipped=false; }); c=open[0]; } // second pass over skipped ones
+  map.closePopup();
+  map.setView([c.lat,c.lng],Math.max(map.getZoom(),18),{animate:false});
+  openCandidate(c);
+}
+// After a decision: carry on automatically when reviewing candidates.
+function candDecided(){ map.closePopup(); renderCandidates(); if(reviewFilter==='missing'&&openCandidates().length) nextCandidate(); }
+
+function openCandidate(c){
+  map.closePopup(); selectedContent=null;
+  const staged=getStagedChange('way',c.id), at=staged||c;
+  const ed={ c, lat:at.lat, lng:at.lng, diam:at.diam }; candEdit=ed;
+  const wrap=document.createElement('div'); wrap.className='pu';
+  wrap.innerHTML=`<div class="pu-title"><span style="font-weight:800;color:${CAND_COLOR};font-size:14px">◌ Possible tank</span><span class="pu-id">${Math.round(c.score*100)}% sure</span></div>
+    <div class="cand-size"><button data-d="-1" aria-label="Smaller">−</button><span></span><button data-d="1" aria-label="Larger">+</button></div>
+    <div class="cand-hint">Line the circle up with the tank's <b>base</b>: drag the pink dot to move it, use − and + to resize.</div>
+    <div class="pu-verify info">Checking live OSM…</div>
+    <div class="pu-grid-label">Content (optional)</div><div class="pu-grid" id="cg-${c.id}"></div><div class="pu-actions"></div>`;
+  const sizeLbl=wrap.querySelector('.cand-size span'), banner=wrap.querySelector('.pu-verify');
+  const north=()=>[ed.lat+ed.diam/2/111320, ed.lng]; // sit above the tank, not on it
+  const popup=L.popup({maxWidth:340,autoPan:true,autoPanPaddingTopLeft:[10,20],autoPanPaddingBottomRight:[10,200]}).setContent(wrap);
+  const draw=()=>{ c._marker.setLatLngs(tankRing(ed.lat,ed.lng,ed.diam)); sizeLbl.textContent=`⌀ ${ed.diam} m`; };
+  wrap.querySelectorAll('.cand-size button').forEach(b=>b.addEventListener('click',()=>{ ed.diam=Math.min(150,Math.max(3,ed.diam+ +b.dataset.d)); draw(); popup.setLatLng(north()); }));
+
+  const grid=wrap.querySelector('.pu-grid');
+  CONTENT_OPTS.filter(o=>o.val!=='unknown').forEach(o=>{
+    const b=document.createElement('button'); b.className='pu-btn'; b.textContent=o.label;
+    b.style.cssText=`color:${o.color};border-color:${o.color}40;background:#111827`;
+    b.addEventListener('click',()=>selectContent(c.id,o.val,o.color)); grid.appendChild(b);
+  });
+  const act=(label,rgb,color,fn)=>{ const b=document.createElement('button'); b.className='pu-action-btn'; b.textContent=label;
+    b.style.cssText=`background:rgba(${rgb},.15);color:${color};border-color:rgba(${rgb},.4)`; b.addEventListener('click',fn); wrap.querySelector('.pu-actions').appendChild(b); };
+  act(staged?'Update':'✓ Add tank','34,197,94','#4ade80',()=>{
+    if(!staged&&stagedChanges.length>=100){ alert('Staging area full. Submit first.'); return; }
+    pushStaged({ osm_type:'way', osm_id:c.id, name:'', old_content:null, new_content:selectedContent, action:'create', lat:+ed.lat.toFixed(7), lng:+ed.lng.toFixed(7), diam:ed.diam, src:[c.lat,c.lng], iso:candIso() });
+    candDecided();
+  });
+  if(staged) act('Remove','239,68,68','#f87171',()=>removeStaged('way',c.id));
+  else {
+    act('⟳ Skip','107,114,128','#9ca3af',()=>{ c.skipped=true; candDecided(); });
+    act('✗ Not a tank','249,115,22','#f97316',()=>{ markCandDone(c,'rejected'); candDecided(); });
+  }
+
+  const handle=L.marker([ed.lat,ed.lng],{draggable:true,autoPan:true,zIndexOffset:500,icon:L.divIcon({className:'cand-handle',iconSize:[44,44],iconAnchor:[22,22]})}).addTo(map);
+  handle.on('drag',()=>{ const p=handle.getLatLng(); ed.lat=p.lat; ed.lng=p.lng; draw(); });
+  handle.on('dragend',()=>popup.setLatLng(north()));
+  popup.on('remove',()=>{ handle.remove(); if(candEdit===ed) candEdit=null; const st=getStagedChange('way',c.id)||c; c._marker.setLatLngs(tankRing(st.lat,st.lng,st.diam)); });
+  draw(); popup.setLatLng(north()).openOn(map);
+  if(staged&&staged.new_content) selectContent(c.id,staged.new_content);
+
+  findMapped(ed.lat,ed.lng,ed.diam/2).then(hit=>{
+    if(candEdit!==ed) return; // popup already closed
+    if(!hit){ banner.textContent='✓ Not on OSM yet.'; return; }
+    banner.className='pu-verify warn';
+    if(hit.building){ banner.textContent='⚠ A building of about this size is already mapped here. If it is this tank, choose Skip and tag the building in iD instead of adding a second shape.'; return; }
+    banner.textContent=`⚠ Already on OSM as man_made=${hit.kind}${hit.node?' (a point, not an outline)':''}. Nothing to add.`;
+    c.mapped=true; grid.previousElementSibling.remove(); grid.remove();
+    const row=wrap.querySelector('.pu-actions'); row.innerHTML='';
+    if(staged){ stagedChanges=stagedChanges.filter(x=>x!==staged); refreshDrawer(); }
+    act('Next','59,130,246','#93c5fd',()=>{ candDecided(); });
+  }).catch(()=>{ if(candEdit===ed){ banner.className='pu-verify warn'; banner.textContent='Could not check live OSM. It is checked again when you submit.'; } });
+}
+
+// Look in live OSM for something already mapped at this spot. Throws if OSM
+// can't be reached. The building result is a hint only: it may be another object.
+async function findMapped(lat,lng,r){
+  const dLat=(r*2+25)/111320, dLng=dLat/Math.cos(lat*Math.PI/180);
+  const res=await fetch(`${OSM_API}/map?bbox=${[lng-dLng,lat-dLat,lng+dLng,lat+dLat].map(v=>v.toFixed(6)).join(',')}`,{cache:'no-store'});
+  if(!res.ok) throw new Error('OSM map query: '+res.status);
+  const doc=new DOMParser().parseFromString(await res.text(),'application/xml');
+  if(!doc.querySelector('osm')) throw new Error('OSM map query: bad response');
+  const KINDS=['storage_tank','clarifier','silo','water_tower','gasometer','reservoir_covered'], me={lat,lng,r}, nodes={};
+  const tagsOf=n=>{ const t={}; n.querySelectorAll(':scope > tag').forEach(x=>{ t[x.getAttribute('k')]=x.getAttribute('v'); }); return t; };
+  let building=null;
+  for(const n of doc.querySelectorAll('osm > node')){
+    const p=nodes[n.getAttribute('id')]={lat:+n.getAttribute('lat'),lon:+n.getAttribute('lon')}, t=tagsOf(n);
+    if(KINDS.includes(t.man_made)&&distM(lat,lng,p.lat,p.lon)<=Math.max(5,r)) return { kind:t.man_made, node:true };
+  }
+  for(const w of doc.querySelectorAll('osm > way')){
+    const t=tagsOf(w), kind=KINDS.includes(t.man_made)?t.man_made:null;
+    if(!kind&&!t.building) continue;
+    const geo=[...w.querySelectorAll('nd')].map(x=>nodes[x.getAttribute('ref')]).filter(Boolean);
+    if(geo.length<4) continue;
+    const s=shapeOf(geo); if(!sameTank(me,s)) continue;
+    if(kind) return { kind };
+    if(s.r>r*0.6&&s.r<r*1.6) building={ building:true };
+  }
+  return building;
+}
+// OSM XML for one new tank. seq hands out the negative placeholder ids.
+function newTankXml(c,csId,seq){
+  const ids=[]; let xml='';
+  tankRing(c.lat,c.lng,c.diam).forEach(([la,lo])=>{ const id=seq.next--; ids.push(id); xml+=`<node id="${id}" changeset="${csId}" lat="${la}" lon="${lo}"/>`; });
+  c.tmpId=seq.next--;
+  return xml+`<way id="${c.tmpId}" changeset="${csId}">${[...ids,ids[0]].map(i=>`<nd ref="${i}"/>`).join('')}<tag k="man_made" v="storage_tank"/>${c.new_content?`<tag k="content" v="${esc(c.new_content)}"/>`:''}<tag k="check_date" v="${esc(c.check_date)}"/></way>`;
+}
+function changesetComment(){
+  const n=stagedChanges.filter(c=>c.action==='create').length, where=COUNTRIES[currentCountry].name;
+  const what=!n?'Storage tank content tagging':n===stagedChanges.length?'Added missing storage tanks, each checked against imagery,':'Added missing storage tanks and tagged tank content';
+  return `${what} via #StorageMapper - ${where}`;
+}
+
 // ── MOBILE MAP BUTTON HANDLERS ───────────────────────────────────────────────
 function handleMobPeek(e) {
   togglePeek();
@@ -1478,7 +1722,7 @@ function handleMobNext(e) {
   nextUnreviewedTank();
 }
 function handleMobFilter(e) {
-  const order=['all','untagged','oil','fuel','gas','LNG','LPG','water'];
+  const order=['all',...(candidates.length?['missing']:[]),'untagged','oil','fuel','gas','LNG','LPG','water'];
   const next=order[(order.indexOf(reviewFilter)+1)%order.length];
   setReviewFilter(next);
   const sel=document.getElementById('review-filter'); if(sel) sel.value=next;
@@ -1502,7 +1746,7 @@ function openModal(){
   document.getElementById('modal-error').style.display='none';
   document.getElementById('modal-progress').style.display='none';
   document.getElementById('modal-overlay').style.display='flex';
-  document.getElementById('modal-country').textContent = COUNTRIES[currentCountry].name;
+  document.getElementById('modal-comment').textContent = changesetComment();
 }
 function closeModal(){ document.getElementById('modal-overlay').style.display='none'; }
 
@@ -1520,17 +1764,26 @@ async function submitChangeset(){
     prog.textContent='① Opening changeset…';
     const csRes=await fetch(`${OSM_API}/changeset/create`,{method:'PUT',headers,body:`<osm><changeset>
       <tag k="created_by" v="StorageMapper"/>
-      <tag k="comment" v="Storage tank content tagging via #StorageMapper - ${COUNTRIES[currentCountry].name}"/>
+      <tag k="comment" v="${changesetComment()}"/>
       <tag k="hashtags" v="#StorageMapper"/>
-      <tag k="source" v="local_knowledge;osm_data"/>
+      <tag k="source" v="local_knowledge;osm_data${stagedChanges.some(c=>c.action==='create')?';Esri World Imagery':''}"/>
     </changeset></osm>`});
     if(!csRes.ok) throw new Error(`Changeset create failed: ${csRes.status} — ${await csRes.text()}`);
     const csId=(await csRes.text()).trim(); openCs=csId;
     prog.textContent=`② Changeset #${csId} opened. Uploading…`;
 
-    let uploadXml=`<osmChange version="0.6"><modify>`;
-    const failed=[];
+    let modifyXml='', createXml='';
+    const failed=[], dupes=[], created=[], seq={next:-1};
     for(const c of stagedChanges){
+      if(c.action==='create'){
+        prog.textContent='② Checking a new tank against live OSM…';
+        try{
+          const me={lat:c.lat,lng:c.lng,r:c.diam/2}, hit=await findMapped(me.lat,me.lng,me.r);
+          if((hit&&!hit.building)||created.some(o=>sameTank(me,{lat:o.lat,lng:o.lng,r:o.diam/2}))){dupes.push(c);continue;}
+          createXml+=newTankXml(c,csId,seq); created.push(c);
+        }catch(fe){failed.push(c);}
+        continue;
+      }
       prog.textContent=`② Fetching ${c.osm_type}/${c.osm_id}…`;
       try{
         const elRes=await fetch(`${OSM_API}/${c.osm_type}/${c.osm_id}`,{headers,cache:'no-store'});
@@ -1550,10 +1803,16 @@ async function submitChangeset(){
         if(existingCD) existingCD.setAttribute('v',c.check_date);
         else{const cd=doc.createElement('tag');cd.setAttribute('k','check_date');cd.setAttribute('v',c.check_date);elNode.appendChild(cd);}
         elNode.setAttribute('changeset',csId);
-        uploadXml+=new XMLSerializer().serializeToString(elNode);
+        modifyXml+=new XMLSerializer().serializeToString(elNode);
       }catch(fe){failed.push(c);}
     }
-    uploadXml+=`</modify></osmChange>`;
+    if(dupes.length){ // already mapped by someone since: nothing left to add
+      stagedChanges=stagedChanges.filter(c=>!dupes.includes(c));
+      dupes.forEach(d=>{ const c=candidates.find(x=>x.id===d.osm_id); if(c) c.mapped=true; });
+      refreshDrawer(); renderCandidates();
+      if(!stagedChanges.length) throw new Error('Those tanks are already on OSM, so nothing was uploaded.');
+    }
+    const uploadXml=`<osmChange version="0.6" generator="StorageMapper">${createXml?`<create>${createXml}</create>`:''}${modifyXml?`<modify>${modifyXml}</modify>`:''}</osmChange>`;
     if(failed.length===stagedChanges.length) throw new Error('Could not fetch any of the staged tanks from OSM. Nothing was uploaded and your changes are still staged.');
 
     prog.textContent='③ Uploading diff…';
@@ -1561,12 +1820,23 @@ async function submitChangeset(){
     if(!diffRes.ok) throw new Error(`Upload failed: ${diffRes.status} — ${(await diffRes.text()).slice(0,300)}`);
 
     prog.textContent='④ Closing changeset…';
+    const newIds={};
+    new DOMParser().parseFromString(await diffRes.text().catch(()=>''),'application/xml').querySelectorAll('way[old_id][new_id]').forEach(w=>{ newIds[w.getAttribute('old_id')]=+w.getAttribute('new_id'); });
     openCs=null; // uploaded: from here on the changes are live, so nothing may throw
     await fetch(`${OSM_API}/changeset/${csId}/close`,{method:'PUT',headers}).catch(()=>{}); // OSM closes it itself after an hour
 
-    prog.innerHTML=`✓ <a href="https://www.openstreetmap.org/changeset/${csId}" target="_blank" style="color:#f59e0b">Changeset #${csId}</a> submitted successfully!${failed.length?` ${failed.length} could not be fetched and ${failed.length===1?'is':'are'} still staged.`:''}`;
+    prog.innerHTML=`✓ <a href="https://www.openstreetmap.org/changeset/${csId}" target="_blank" style="color:#f59e0b">Changeset #${csId}</a> submitted successfully!${failed.length?` ${failed.length} could not be fetched and ${failed.length===1?'is':'are'} still staged.`:''}${dupes.length?` ${dupes.length} already on OSM, so not added.`:''}`;
     const copy=stagedChanges.filter(c=>!failed.includes(c)); stagedChanges=failed;
     copy.forEach(c=>{
+      if(c.action==='create'){ // show it as an ordinary mapped tank from now on
+        const key='sm_cand_done_'+(c.iso||candIso()), done=readStore(key,[]);
+        done.push([c.src[0],c.src[1],'added']); writeStore(key,done);
+        const ring=tankRing(c.lat,c.lng,c.diam).map(([lat,lon])=>({lat,lon})), geometry=[...ring,ring[0]];
+        allTankShapes.push(shapeOf(geometry));
+        const id=newIds[c.tmpId];
+        if(id&&(c.iso||candIso())===candIso()) tankFeatures.push({ type:'way', id, geometry, tags:{ man_made:'storage_tank', check_date:c.check_date, ...(c.new_content?{content:c.new_content}:{}) } });
+        return;
+      }
       // Update local tag cache so polygon colour reflects the submitted change
       const el=tankFeatures.find(f=>f.type===c.osm_type&&f.id===c.osm_id);
       if(el){
@@ -1579,7 +1849,7 @@ async function submitChangeset(){
       refreshMarker(c.osm_type,c.osm_id);
     });
     refreshDrawer();
-    renderIconsAndLabels();
+    if(created.length){ renderTanks(); renderCandidates(); } else renderIconsAndLabels();
     btn.disabled=false;
     btn.textContent='Submit changes';
   }catch(e){
