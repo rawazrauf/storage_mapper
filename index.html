@@ -158,6 +158,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 #modal-progress { display: none; font-size: 11px; font-family: monospace; color: #4ade80; margin-bottom: 12px; line-height: 1.6; }
 
 /* MOBILE */
+#btn-submit-label-short { display: none; } /* swapped in by the mobile media query */
 #mobile-menu-btn { display: none; background: none; border: none; color: #9ca3af; cursor: pointer; padding: 4px; }
 #drawer-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); z-index: 390; }
 /* Mobile map action buttons */
@@ -290,7 +291,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
     <button id="btn-staged" class="btn btn-ghost" onclick="toggleStagedDrawer()" disabled style="opacity:.4">
       Staged <span id="header-count" class="badge-dim">0</span>
     </button>
-    <button id="btn-submit" class="btn btn-amber" onclick="openModal()" disabled style="opacity:.4"><span id="btn-submit-label-full">Submit to OSM</span><span id="btn-submit-label-short" style="display:none">Submit</span></button>
+    <button id="btn-submit" class="btn btn-amber" onclick="openModal()" disabled style="opacity:.4"><span id="btn-submit-label-full">Submit to OSM</span><span id="btn-submit-label-short">Submit</span></button>
   </div>
 </div>
 
@@ -434,7 +435,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 <script>
 // ── BUILD ─────────────────────────────────────────────────────────────────────
 // Bump on every commit. Shown in the header + console so a cached copy is obvious.
-const BUILD = '2026-12-06.2';
+const BUILD = '2026-12-23.1';
 
 // ── CONFIG ────────────────────────────────────────────────────────────────────
 // Countries: iso2 drives the Overpass area filter, iso3 the border GeoJSON used
@@ -475,6 +476,11 @@ const CONTENT_OPTS = [
 ];
 const CONTENT_COLOR = {};
 CONTENT_OPTS.forEach(o => { if (o.val !== 'unknown') CONTENT_COLOR[o.val] = o.color; });
+
+// OSM has both content=LPG and content=lpg. We read both and always write 'lpg'.
+function normContent(c) { return c && c.toLowerCase()==='lpg' ? 'lpg' : c; }
+// Tag values are free text that anyone can edit: escape before using in innerHTML.
+function esc(v) { return String(v).replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 
 const CONTENT_ICONS = {
   oil:     '<circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.93" y1="4.93" x2="7.05" y2="7.05"/><line x1="16.95" y1="16.95" x2="19.07" y2="19.07"/><line x1="4.93" y1="19.07" x2="7.05" y2="16.95"/><line x1="16.95" y1="7.05" x2="19.07" y2="4.93"/>',
@@ -709,6 +715,7 @@ window.onload = function() {
   completeSameTabIfReturning();   // finish a same-tab login if returning
   initMap();
   buildLegend();
+  restoreStaged();
   loadTanks();
 };
 // iOS back-forward cache can restore the page without firing onload.
@@ -856,7 +863,7 @@ function setCountry(key) {
 
 // ── REVIEW FILTER ──────────────────────────────────────────────────────────────
 function matchesFilter(el){
-  const content=(el.tags||{}).content;
+  const content=normContent((el.tags||{}).content);
   if(reviewFilter==='all')      return true;
   if(reviewFilter==='untagged') return !content;
   return content===reviewFilter;
@@ -879,6 +886,7 @@ function togglePeek() { setPeek(!peekActive); }
 function setPeek(on) {
   peekActive=on;
   if(tanksLayer) tanksLayer.eachLayer(l=>l.setStyle({fillOpacity:on?0:.5,opacity:on?0:1}));
+  if(iconLayer) renderIconsAndLabels(); // peek hides icons and labels too
   // Desktop Leaflet control
   const btn=document.getElementById('peek-btn'), lbl=document.getElementById('peek-label');
   if(btn) {
@@ -997,7 +1005,7 @@ function renderTanks() {
     el._lng=lngs.reduce((a,b)=>a+b,0)/lngs.length;
     const staged=getStagedChange(el.type,el.id);
     const content=staged?(staged.action==='delete'?null:staged.new_content):(el.tags||{}).content;
-    const color=content?(CONTENT_COLOR[content]||'#9ca3af'):'#4b5563';
+    const color=content?(CONTENT_COLOR[normContent(content)]||'#9ca3af'):'#4b5563';
     const cdColor=checkDateBorderColor(el.tags);
     const borderColor=staged?'#fff':(cdColor||( content?color:'#6b7280'));
     const borderWeight=staged?2.5:(cdColor?3:1.5);
@@ -1009,45 +1017,39 @@ function renderTanks() {
   renderIconsAndLabels();
 }
 
+// Icons show from z13, diameter labels from z16. Only tanks in view are drawn:
+// a DOM marker for every tank in the country would be too slow on phones.
 function renderIconsAndLabels() {
-  if (iconLayer)  { map.removeLayer(iconLayer);  }
-  if (labelLayer) { map.removeLayer(labelLayer); }
-  const icons = [], labels = [];
+  if (!iconLayer) {
+    iconLayer  = L.layerGroup().addTo(map);
+    labelLayer = L.layerGroup().addTo(map);
+    map.on('moveend', renderIconsAndLabels); // also fires after every zoom
+  }
+  iconLayer.clearLayers(); labelLayer.clearLayers();
+  const z = map.getZoom();
+  if (peekActive || z < 13) return;
+  const view = map.getBounds().pad(0.1);
   tankFeatures.forEach(el => {
-    if (!el._lat || !el._lng) return;
-    const content = (el.tags||{}).content;
+    if (!el._lat || !el._lng || !view.contains([el._lat,el._lng])) return;
+    const content = normContent((el.tags||{}).content);
     const iconPath = content ? CONTENT_ICONS[content] : null;
-    const color = content ? (CONTENT_COLOR[content]||'#9ca3af') : '#4b5563';
-    const diam = calcDiameter(el.geometry);
     if (iconPath) {
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${iconPath}</svg>`;
-      icons.push(L.marker([el._lat,el._lng],{
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${CONTENT_COLOR[content]||'#9ca3af'}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${iconPath}</svg>`;
+      L.marker([el._lat,el._lng],{
         icon: L.divIcon({ html:`<div style="filter:drop-shadow(0 1px 4px rgba(0,0,0,.9))">${svg}</div>`, className:'', iconSize:[16,16], iconAnchor:[8,8] }),
         interactive:false, zIndexOffset:100
-      }));
+      }).addTo(iconLayer);
     }
+    const diam = z >= 16 ? calcDiameter(el.geometry) : 0;
     if (diam > 0) {
-      labels.push(L.marker([el._lat,el._lng],{
+      L.marker([el._lat,el._lng],{
         icon: L.divIcon({
           html:`<div style="font-family:monospace;font-size:10px;font-weight:800;color:#fff;text-shadow:0 0 4px rgba(0,0,0,1),0 0 4px rgba(0,0,0,1);white-space:nowrap;pointer-events:none;text-align:center">⌀${diam}m</div>`,
           className:'', iconSize:[64,14], iconAnchor:[32,-14]
         }),
         interactive:false, zIndexOffset:200
-      }));
+      }).addTo(labelLayer);
     }
-  });
-  iconLayer  = L.layerGroup(icons);
-  labelLayer = L.layerGroup(labels);
-  const z = map.getZoom();
-  if (z >= 13) iconLayer.addTo(map);
-  if (z >= 16) labelLayer.addTo(map);
-  map.off('zoomend.iconlabels');
-  map.on('zoomend.iconlabels', () => {
-    const z = map.getZoom(); // fresh value each time
-    if (z >= 13) { if (!map.hasLayer(iconLayer))  iconLayer.addTo(map);  }
-    else          { if (map.hasLayer(iconLayer))   map.removeLayer(iconLayer); }
-    if (z >= 16) { if (!map.hasLayer(labelLayer)) labelLayer.addTo(map); }
-    else          { if (map.hasLayer(labelLayer))  map.removeLayer(labelLayer); }
   });
 }
 
@@ -1056,7 +1058,7 @@ function refreshMarker(type,id) {
   if(!el||!el._marker) return;
   const staged=getStagedChange(type,id);
   const content=staged?(staged.action==='delete'?null:staged.new_content):(el.tags||{}).content;
-  const color=content?(CONTENT_COLOR[content]||'#9ca3af'):'#4b5563';
+  const color=content?(CONTENT_COLOR[normContent(content)]||'#9ca3af'):'#4b5563';
   const cdColor=checkDateBorderColor(el.tags);
   const borderColor=staged?'#fff':(cdColor||(content?color:'#6b7280'));
   const borderWeight=staged?2.5:(cdColor?3:1.5);
@@ -1064,7 +1066,9 @@ function refreshMarker(type,id) {
 }
 
 // ── POPUP ─────────────────────────────────────────────────────────────────────
-function openTankPopup(el) {
+// verified: set when verifyLive() redraws the popup with fresh tags.
+//   { cls, msg, readOnly } — readOnly hides the edit buttons.
+function openTankPopup(el, verified) {
   selectedContent=null;
   const tags=el.tags||{},content=tags.content,staged=getStagedChange(el.type,el.id);
   const name=tags.name||tags['name:en']||null;
@@ -1075,7 +1079,7 @@ function openTankPopup(el) {
   const idBadge=document.createElement('span'); idBadge.className='pu-id';
   idBadge.textContent=el.type[0].toUpperCase()+'·'+el.id; tr.appendChild(idBadge); wrap.appendChild(tr);
 
-  const addMeta=(k,v)=>{const r=document.createElement('div');r.className='pu-meta';r.innerHTML=`<span class="pu-key">${k}</span><span class="pu-val">${v}</span>`;wrap.appendChild(r);};
+  const addMeta=(k,v)=>{const r=document.createElement('div');r.className='pu-meta';r.innerHTML=`<span class="pu-key">${k}</span><span class="pu-val">${esc(v)}</span>`;wrap.appendChild(r);};
   if(name) addMeta('name',name);
   if(tags.operator) addMeta('operator',tags.operator);
   if(tags.capacity) addMeta('capacity',tags.capacity+' m³');
@@ -1091,7 +1095,7 @@ function openTankPopup(el) {
     const color = days === 0 ? '#f59e0b' : days <= 30 ? '#4ade80' : '#6b7280';
     const label = days === 0 ? 'checked today' : days === 1 ? 'checked yesterday' : `checked ${days}d ago`;
     const r = document.createElement('div'); r.className='pu-meta';
-    r.innerHTML=`<span class="pu-key">last checked</span><span style="font-size:11px;font-weight:600;color:${color}">${tags.check_date} <span style="font-size:9px;opacity:.8">(${label})</span></span>`;
+    r.innerHTML=`<span class="pu-key">last checked</span><span style="font-size:11px;font-weight:600;color:${color}">${esc(tags.check_date)} <span style="font-size:9px;opacity:.8">(${label})</span></span>`;
     wrap.appendChild(r);
   }
 
@@ -1099,15 +1103,16 @@ function openTankPopup(el) {
     const isDelete=staged.action==='delete';
     const box=document.createElement('div'); box.className='pu-tag-box staged';
     box.innerHTML=`<div class="pu-tag-label" style="color:#f59e0b">Staged ${isDelete?'deletion':'change'}</div>
-      <div style="font-weight:700;${isDelete?'color:#f87171;text-decoration:line-through':'color:#fcd34d'}">${isDelete?staged.old_content:staged.new_content}</div>
+      <div style="font-weight:700;${isDelete?'color:#f87171;text-decoration:line-through':'color:#fcd34d'}">${esc((isDelete?staged.old_content:staged.new_content)||'fixme: not a tank')}</div>
       ${isDelete?'<div style="font-size:9px;color:rgba(248,113,113,.7);margin-top:2px">content tag will be removed</div>':
-        (staged.old_content&&staged.old_content!==staged.new_content?`<div style="font-size:9px;color:#6b7280;margin-top:2px">was: ${staged.old_content}</div>`:'')}`;
+        (staged.old_content&&staged.old_content!==staged.new_content?`<div style="font-size:9px;color:#6b7280;margin-top:2px">was: ${esc(staged.old_content)}</div>`:'')}`;
     wrap.appendChild(box);
   } else if(content) {
     const box=document.createElement('div'); box.className='pu-tag-box current';
     box.innerHTML=`<div class="pu-tag-label">Current OSM tag</div>`;
     const pill=document.createElement('span'); pill.className='pill';
-    pill.style.cssText=`color:${CONTENT_COLOR[content]||'#9ca3af'};border-color:${CONTENT_COLOR[content]||'#9ca3af'}60;background:${CONTENT_COLOR[content]||'#9ca3af'}20`;
+    const pc=CONTENT_COLOR[normContent(content)]||'#9ca3af';
+    pill.style.cssText=`color:${pc};border-color:${pc}60;background:${pc}20`;
     pill.textContent=content; box.appendChild(pill); wrap.appendChild(box);
   } else {
     const box=document.createElement('div'); box.className='pu-tag-box none';
@@ -1142,10 +1147,12 @@ function openTankPopup(el) {
 
   // Live-verify banner (filled asynchronously by verifyLive()).
   const verifyBanner=document.createElement('div'); verifyBanner.className='pu-verify'; verifyBanner.id='verify-'+el.id; verifyBanner.style.display='none';
+  if(verified){ verifyBanner.style.display='block'; verifyBanner.classList.add(verified.cls); verifyBanner.textContent=verified.msg; }
   wrap.appendChild(verifyBanner);
 
   const gl=document.createElement('div'); gl.className='pu-grid-label';
-  gl.textContent=(content||staged)?'Change content':'Set content'; wrap.appendChild(gl);
+  const readOnly=!!(verified&&verified.readOnly);
+  gl.textContent=(content||staged)?'Change content':'Set content'; if(!readOnly) wrap.appendChild(gl);
 
   const grid=document.createElement('div'); grid.className='pu-grid'; grid.id='cg-'+el.id;
   CONTENT_OPTS.forEach(o=>{
@@ -1157,14 +1164,14 @@ function openTankPopup(el) {
       btn.addEventListener('click',()=>stageDelete(el.type,el.id,content||'',name||''));
       grid.appendChild(btn); return;
     }
-    const isCurrent=(staged?staged.new_content:content)===o.val;
+    const isCurrent=normContent(staged?staged.new_content:content)===o.val;
     const btn=document.createElement('button'); btn.className='pu-btn'+(isCurrent?' sel':'');
     btn.style.cssText=isCurrent?`color:#111;background:${o.color};border-color:${o.color}`:`color:${o.color};border-color:${o.color}40;background:#111827`;
     btn.textContent=o.label;
     btn.addEventListener('click',()=>selectContent(el.id,o.val,o.color));
     grid.appendChild(btn);
   });
-  wrap.appendChild(grid);
+  if(!readOnly) wrap.appendChild(grid);
 
   const actions=document.createElement('div'); actions.className='pu-actions';
   const makeBtn=(label,bg,color,border,fn)=>{
@@ -1184,11 +1191,11 @@ function openTankPopup(el) {
   // Always show Skip and Not a tank buttons
   actions.appendChild(makeBtn('⟳ Skip','rgba(107,114,128,.15)','#9ca3af','rgba(107,114,128,.3)',()=>skipTank(el.type,el.id)));
   actions.appendChild(makeBtn('⚑ Not a tank','rgba(249,115,22,.1)','#f97316','rgba(249,115,22,.3)',()=>stageFixme(el.type,el.id,name||'')));
-  wrap.appendChild(actions);
+  if(!readOnly) wrap.appendChild(actions);
 
   L.popup({maxWidth:340,closeButton:true,autoPan:true,autoPanPaddingTopLeft:[10,90],autoPanPaddingBottomRight:[10,120],keepInView:true}).setLatLng([el._lat,el._lng]).setContent(wrap).openOn(map);
 
-  verifyLive(el);   // confirm against live OSM in the background
+  if(!verified) verifyLive(el);   // confirm against live OSM in the background
 }
 
 // Fetch one element's CURRENT tags from the OSM API (not Overpass, which lags).
@@ -1196,6 +1203,7 @@ function openTankPopup(el) {
 async function fetchLiveElement(type, id){
   try {
     const res=await fetch(`${OSM_API}/${type}/${id}?_=${Date.now()}`, {cache:'no-store', headers:{'Cache-Control':'no-cache'}});
+    if(res.status===410) return { tags:{}, visible:false }; // OSM's answer for a deleted element
     if(!res.ok) throw new Error(res.status);
     const doc=new DOMParser().parseFromString(await res.text(),'application/xml');
     const elNode=doc.querySelector(type); if(!elNode) throw new Error('not found');
@@ -1210,15 +1218,40 @@ function tagsDiffer(a,b){
 }
 async function verifyLive(el){
   const live=await fetchLiveElement(el.type, el.id);
-  const banner=document.getElementById('verify-'+el.id);
-  if(!live){ if(banner){ banner.style.display='block'; banner.className='pu-verify warn'; banner.textContent='Could not verify against live OSM (offline or API error).'; } return; }
-  const stillTank = live.visible && live.tags.man_made==='storage_tank';
-  const changed = tagsDiffer(el.tags||{}, live.tags);
-  if(changed){ el.tags=live.tags; refreshMarker(el.type, el.id); updateStats(); }
+  const banner=document.getElementById('verify-'+el.id); // null once the popup is closed
+  if(!live){
+    if(banner){ banner.style.display='block'; banner.className='pu-verify warn'; banner.textContent='Could not verify against live OSM (offline or API error).'; }
+    return;
+  }
+  if(!live.visible){
+    dropTank(el);
+    if(banner) openTankPopup(el,{cls:'warn',readOnly:true,msg:'⚠ This element was deleted on OSM. It no longer needs review.'});
+    return;
+  }
+  if(live.tags.man_made!=='storage_tank'){
+    el.tags=live.tags; dropTank(el);
+    if(banner) openTankPopup(el,{cls:'warn',readOnly:true,msg:`⚠ On OSM this is now man_made=${live.tags.man_made||'(none)'}, not a storage_tank. No action needed.`});
+    return;
+  }
+  // "Skip" marks a tank locally with check_date + _skipped: don't count that as a
+  // difference, and don't lose it when the live tags replace the loaded ones.
+  const mine={...(el.tags||{})}, skipped=mine._skipped, skipDate=mine.check_date;
+  if(skipped){ delete mine._skipped; delete mine.check_date; if(live.tags.check_date) mine.check_date=live.tags.check_date; }
+  if(!tagsDiffer(mine, live.tags)) return;
+  el.tags=live.tags;
+  if(skipped){ el.tags._skipped=true; if(!el.tags.check_date) el.tags.check_date=skipDate; }
+  refreshMarker(el.type, el.id); renderIconsAndLabels(); updateStats();
   if(!banner) return;
-  if(!live.visible){ banner.style.display='block'; banner.className='pu-verify warn'; banner.innerHTML='⚠ This element was <b>deleted</b> on OSM. It no longer needs review.'; }
-  else if(!stillTank){ banner.style.display='block'; banner.className='pu-verify warn'; banner.innerHTML=`⚠ On OSM this is now <b>man_made=${live.tags.man_made||'(none)'}</b>, not a storage_tank. You likely already retagged it — no action needed.`; }
-  else if(changed){ banner.style.display='block'; banner.className='pu-verify info'; banner.innerHTML='↻ Tags updated from live OSM (the loaded data was slightly behind).'; }
+  // Redraw so the popup shows the live tags, keeping any choice already tapped.
+  const picked=selectedContent;
+  openTankPopup(el,{cls:'info',msg:'↻ Showing live OSM tags (the loaded data was behind).'});
+  if(picked) selectContent(el.id,picked);
+}
+// Remove a tank from the review set (deleted or retagged on OSM).
+function dropTank(el){
+  tankFeatures=tankFeatures.filter(t=>t!==el);
+  if(el._marker&&tanksLayer) tanksLayer.removeLayer(el._marker);
+  renderIconsAndLabels(); updateStats();
 }
 
 function selectContent(elId,val,color){
@@ -1311,7 +1344,18 @@ function pushStaged(change){
 }
 
 // ── DRAWER ────────────────────────────────────────────────────────────────────
+// Staged changes are mirrored to localStorage so they survive a page reload,
+// including the one that a same-tab OSM login causes.
+function saveStaged(){ try { localStorage.setItem('sm_staged', JSON.stringify(stagedChanges)); } catch(e){} }
+function restoreStaged(){
+  try {
+    const arr=JSON.parse(localStorage.getItem('sm_staged')||'[]');
+    if(Array.isArray(arr)&&arr.length){ stagedChanges=arr.filter(c=>c&&c.osm_type&&c.osm_id&&c.action).slice(0,100); refreshDrawer(); }
+  } catch(e){}
+}
+
 function refreshDrawer(){
+  saveStaged();
   const n=stagedChanges.length;
   document.getElementById('drawer-badge').textContent=n;
   document.getElementById('header-count').textContent=n;
@@ -1470,6 +1514,7 @@ async function submitChangeset(){
   document.getElementById('modal-error').style.display='none';
   prog.style.display='block'; btn.disabled=true; btn.textContent='Submitting…';
   const headers={'Authorization':'Bearer '+osmToken,'Content-Type':'text/xml'};
+  let openCs=null; // changeset to close if something fails
   try {
     prog.textContent='① Opening changeset…';
     const csRes=await fetch(`${OSM_API}/changeset/create`,{method:'PUT',headers,body:`<osm><changeset>
@@ -1479,7 +1524,7 @@ async function submitChangeset(){
       <tag k="source" v="local_knowledge;osm_data"/>
     </changeset></osm>`});
     if(!csRes.ok) throw new Error(`Changeset create failed: ${csRes.status} — ${await csRes.text()}`);
-    const csId=(await csRes.text()).trim();
+    const csId=(await csRes.text()).trim(); openCs=csId;
     prog.textContent=`② Changeset #${csId} opened. Uploading…`;
 
     let uploadXml=`<osmChange version="0.6"><modify>`;
@@ -1487,10 +1532,10 @@ async function submitChangeset(){
     for(const c of stagedChanges){
       prog.textContent=`② Fetching ${c.osm_type}/${c.osm_id}…`;
       try{
-        const elRes=await fetch(`${OSM_API}/${c.osm_type}/${c.osm_id}`,{headers});
-        if(!elRes.ok){failed.push(c.osm_id);continue;}
+        const elRes=await fetch(`${OSM_API}/${c.osm_type}/${c.osm_id}`,{headers,cache:'no-store'});
+        if(!elRes.ok){failed.push(c);continue;}
         const doc=new DOMParser().parseFromString(await elRes.text(),'text/xml');
-        const elNode=doc.querySelector(c.osm_type); if(!elNode){failed.push(c.osm_id);continue;}
+        const elNode=doc.querySelector(c.osm_type); if(!elNode){failed.push(c);continue;}
         const existingContent=elNode.querySelector('tag[k="content"]');
         if(c.action==='fixme'){
           // Add fixme tag, leave content alone
@@ -1505,19 +1550,21 @@ async function submitChangeset(){
         else{const cd=doc.createElement('tag');cd.setAttribute('k','check_date');cd.setAttribute('v',c.check_date);elNode.appendChild(cd);}
         elNode.setAttribute('changeset',csId);
         uploadXml+=new XMLSerializer().serializeToString(elNode);
-      }catch(fe){failed.push(c.osm_id);}
+      }catch(fe){failed.push(c);}
     }
     uploadXml+=`</modify></osmChange>`;
+    if(failed.length===stagedChanges.length) throw new Error('Could not fetch any of the staged tanks from OSM. Nothing was uploaded and your changes are still staged.');
 
     prog.textContent='③ Uploading diff…';
     const diffRes=await fetch(`${OSM_API}/changeset/${csId}/upload`,{method:'POST',headers,body:uploadXml});
     if(!diffRes.ok) throw new Error(`Upload failed: ${diffRes.status} — ${(await diffRes.text()).slice(0,300)}`);
 
     prog.textContent='④ Closing changeset…';
-    await fetch(`${OSM_API}/changeset/${csId}/close`,{method:'PUT',headers});
+    openCs=null; // uploaded: from here on the changes are live, so nothing may throw
+    await fetch(`${OSM_API}/changeset/${csId}/close`,{method:'PUT',headers}).catch(()=>{}); // OSM closes it itself after an hour
 
-    prog.innerHTML=`✓ <a href="https://www.openstreetmap.org/changeset/${csId}" target="_blank" style="color:#f59e0b">Changeset #${csId}</a> submitted successfully!${failed.length?` (${failed.length} items skipped)`:''}`;
-    const copy=[...stagedChanges]; stagedChanges=[];
+    prog.innerHTML=`✓ <a href="https://www.openstreetmap.org/changeset/${csId}" target="_blank" style="color:#f59e0b">Changeset #${csId}</a> submitted successfully!${failed.length?` ${failed.length} could not be fetched and ${failed.length===1?'is':'are'} still staged.`:''}`;
+    const copy=stagedChanges.filter(c=>!failed.includes(c)); stagedChanges=failed;
     copy.forEach(c=>{
       // Update local tag cache so polygon colour reflects the submitted change
       const el=tankFeatures.find(f=>f.type===c.osm_type&&f.id===c.osm_id);
@@ -1535,6 +1582,7 @@ async function submitChangeset(){
     btn.disabled=false;
     btn.textContent='Submit changes';
   }catch(e){
+    if(openCs) fetch(`${OSM_API}/changeset/${openCs}/close`,{method:'PUT',headers}).catch(()=>{});
     showErr(e.message);
     btn.disabled=false; btn.textContent='Submit changes';
     prog.style.display='none';
