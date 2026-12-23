@@ -1,0 +1,51 @@
+name: Back up storage tanks
+
+on:
+  schedule:
+    - cron: '17 3 1 * *'   # 1st of every month, 03:17 UTC
+  workflow_dispatch:       # "Run workflow" button on the Actions tab
+  push:
+    branches: [main]
+    paths: ['scripts/backup_tanks.py', '.github/workflows/backup-tanks.yml']
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: backup-tanks
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COUNTRY_ISO2: IQ
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch tanks from OpenStreetMap
+        id: backup
+        run: python3 scripts/backup_tanks.py
+      - name: Make a FlatGeobuf copy
+        continue-on-error: true   # a convenience format: never lose a backup over it
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdal-bin
+          rm -f data/iq_storage_tanks.fgb
+          ogr2ogr -f FlatGeobuf data/iq_storage_tanks.fgb data/iq_storage_tanks.geojson -nln iq_storage_tanks
+      - name: Commit
+        env:
+          SUMMARY: ${{ steps.backup.outputs.summary }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data
+          git diff --cached --quiet && exit 0
+          git commit -m "Tank backup $(date -u +%F): $SUMMARY"
+          git pull --rebase origin main
+          git push
+      - name: Raise an issue if the changes look like damage
+        if: steps.backup.outputs.alert == 'true'
+        run: gh issue create --title "Possible tank vandalism on OSM ($(date -u +%F))" --body-file <(head -c 60000 data/iq_changes.md)
+      - name: Raise an issue if the backup failed
+        if: failure()
+        run: gh issue create --title "Tank backup failed ($(date -u +%F))" --body "See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
