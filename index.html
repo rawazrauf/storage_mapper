@@ -342,6 +342,7 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
           <option value="gas">Gas</option>
           <option value="LNG">LNG</option>
           <option value="LPG">LPG</option>
+          <option value="lpgfix">lpg (lowercase, to convert)</option>
           <option value="water">Water</option>
         </select>
         <div id="filter-count" class="filter-count">— tanks match</div>
@@ -459,11 +460,11 @@ kbd { background: #1f2937; color: #d1d5db; font-family: monospace; font-size: 10
 <script>
 // ── BUILD ─────────────────────────────────────────────────────────────────────
 // Bump on every commit. Shown in the header + console so a cached copy is obvious.
-const BUILD = '2026-12-23.3';
+const BUILD = '2026-12-23.4';
 
 // ── CONFIG ────────────────────────────────────────────────────────────────────
-// Countries: iso2 drives the Overpass area filter, iso3 the border GeoJSON used
-// for the client-side point-in-polygon check. Iraq is the default. Add a row to
+// Countries: iso2 drives the Overpass area filter, iso3 the rough
+// border outline drawn on the map. Iraq is the default. Add a row to
 // extend (find the ISO codes + a sensible map centre/zoom).
 const COUNTRIES = {
   iraq:         { name:'Iraq',         iso2:'IQ', iso3:'IRQ', center:[33.0,43.7], zoom:6 },
@@ -504,6 +505,8 @@ CONTENT_OPTS.forEach(o => { if (o.val !== 'unknown') CONTENT_COLOR[o.val] = o.co
 // OSM has both content=LPG and content=lpg. We read both and always write
 // 'LPG', the spelling documented on the OSM wiki.
 function normContent(c) { return c && c.toLowerCase()==='lpg' ? 'LPG' : c; }
+// Tagged as LPG, but not spelled the way the OSM wiki documents it.
+const needsLpgFix = c => !!c && c!=='LPG' && normContent(c)==='LPG';
 // Tag values are free text that anyone can edit: escape before using in innerHTML.
 function esc(v) { return String(v).replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 
@@ -532,7 +535,6 @@ let lastReviewedId = null;
 let borderLayer = null;
 let allTankShapes = [];   // every mapped tank {lat,lng,r}, including ones hidden from review
 let candidates = [], candLayer = null, candEdit = null, candFromFile = false;
-window._countryGeoJSON = null;
 
 // ── PKCE HELPERS ──────────────────────────────────────────────────────────────
 function generateRandom(len) {
@@ -853,14 +855,15 @@ function cycleBaseMap() {
 }
 
 // ── COUNTRY ────────────────────────────────────────────────────────────────────
+// Rough outline, drawn as a visual guide only. It is not used to filter tanks.
 function loadCountryBorder() {
   const iso3 = (COUNTRIES[currentCountry]||COUNTRIES[DEFAULT_COUNTRY]).iso3;
-  window._countryGeoJSON = null;
-  if (borderLayer) { map.removeLayer(borderLayer); borderLayer = null; }
+    if (borderLayer) { map.removeLayer(borderLayer); borderLayer = null; }
   fetch(`https://raw.githubusercontent.com/johan/world.geo.json/master/countries/${iso3}.geo.json`)
     .then(r=>r.json()).then(d=>{
+      if(iso3!==COUNTRIES[currentCountry].iso3) return; // country changed meanwhile
+      if(borderLayer) map.removeLayer(borderLayer);
       borderLayer = L.geoJSON(d,{style:{color:'#f59e0b',weight:2,opacity:.4,fillOpacity:0,dashArray:'4,6'},interactive:false}).addTo(map);
-      window._countryGeoJSON = d; // store for point-in-polygon filtering
     })
     .catch(()=>{});
 }
@@ -893,6 +896,7 @@ function setCountry(key) {
 
 // ── REVIEW FILTER ──────────────────────────────────────────────────────────────
 function matchesFilter(el){
+  if(reviewFilter==='lpgfix')   return needsLpgFix((el.tags||{}).content);
   if(reviewFilter==='missing')  return false; // candidates are not mapped tanks
   const content=normContent((el.tags||{}).content);
   if(reviewFilter==='all')      return true;
@@ -902,12 +906,13 @@ function matchesFilter(el){
 function setReviewFilter(val){
   reviewFilter=val; lastReviewedId=null; updateFilterCount();
   const pill=document.getElementById('mob-filter-label');
-  if(pill){ const labels={all:'All',missing:'Missing',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',LPG:'LPG',water:'Water'}; pill.textContent=labels[val]||'All'; }
+  if(pill){ const labels={all:'All',missing:'Missing',untagged:'Untagged',oil:'Oil',fuel:'Fuel',gas:'Gas',LNG:'LNG',LPG:'LPG',lpgfix:'lpg fix',water:'Water'}; pill.textContent=labels[val]||'All'; }
 }
 function updateFilterCount(){
   const el=document.getElementById('filter-count'); if(!el) return;
   if(reviewFilter==='missing'){ el.textContent=`${openCandidates().length} candidates to review`; return; }
   if(!tankFeatures.length){ el.textContent='— tanks match'; return; }
+  if(reviewFilter==='lpgfix'){ el.textContent=`${tankFeatures.filter(e=>matchesFilter(e)&&!getStagedChange(e.type,e.id)).length} left to convert to LPG`; return; }
   const matching=tankFeatures.filter(matchesFilter).length;
   const remaining=tankFeatures.filter(e=>matchesFilter(e)&&!getStagedChange(e.type,e.id)&&!(e.tags||{}).check_date).length;
   el.textContent=`${matching} match · ${remaining} unreviewed`;
@@ -985,35 +990,20 @@ out geom tags;`;
     return perim>0?(4*Math.PI*area)/(perim**2):0;
   }
   allTankShapes = data.elements.filter(el=>el.geometry&&el.geometry.length>=3).map(el=>shapeOf(el.geometry));
-  let elements = data.elements.filter(el=>el.geometry&&el.geometry.length>=3&&circularity(el.geometry)>=0.75);
+  // Only round shapes, except LPG: it is often kept in long horizontal tanks.
+  const elements = data.elements.filter(el=>{
+    if(!el.geometry||el.geometry.length<3) return false;
+    el._round = circularity(el.geometry)>=0.75;
+    return el._round || normContent((el.tags||{}).content)==='LPG';
+  });
 
-  // Client-side point-in-polygon: remove any tank whose centroid falls outside the
-  // selected country. Ray-casting against the country GeoJSON border if available.
-  function pointInCountry(lat, lng) {
-    if (!window._countryGeoJSON) return true; // border not loaded yet, allow through
-    const coords = window._countryGeoJSON.features[0].geometry.coordinates;
-    // Test against outer ring of each polygon
-    for (const poly of coords) {
-      const ring = Array.isArray(poly[0][0]) ? poly[0] : poly;
-      let inside = false;
-      for (let i=0, j=ring.length-1; i<ring.length; j=i++) {
-        const xi=ring[i][0], yi=ring[i][1], xj=ring[j][0], yj=ring[j][1];
-        if (((yi>lat)!==(yj>lat)) && (lng < (xj-xi)*(lat-yi)/(yj-yi)+xi)) inside=!inside;
-      }
-      if (inside) return true;
-    }
-    return false;
-  }
-
-  // Compute centroids first, then filter
   elements.forEach(el => {
     const lats=el.geometry.map(n=>n.lat), lngs=el.geometry.map(n=>n.lon);
     el._lat=lats.reduce((a,b)=>a+b,0)/lats.length;
     el._lng=lngs.reduce((a,b)=>a+b,0)/lngs.length;
   });
-  tankFeatures = elements.filter(el => pointInCountry(el._lat, el._lng));
-  const excluded = elements.length - tankFeatures.length;
-  if (excluded > 0) console.log(`Excluded ${excluded} tanks outside ${COUNTRIES[currentCountry].name} border`);
+  // Overpass has already clipped these to the country's exact OSM boundary.
+  tankFeatures = elements;
   loaderBar.style.width='100%';
 
   // Freshness: Overpass osm_base timestamp tells us how far behind OSM this data is.
@@ -1074,7 +1064,7 @@ function renderIconsAndLabels() {
         interactive:false, zIndexOffset:100
       }).addTo(iconLayer);
     }
-    const diam = z >= 16 ? calcDiameter(el.geometry) : 0;
+    const diam = z >= 16 && el._round!==false ? calcDiameter(el.geometry) : 0;
     if (diam > 0) {
       L.marker([el._lat,el._lng],{
         icon: L.divIcon({
@@ -1118,7 +1108,7 @@ function openTankPopup(el, verified) {
   if(name) addMeta('name',name);
   if(tags.operator) addMeta('operator',tags.operator);
   if(tags.capacity) addMeta('capacity',tags.capacity+' m³');
-  const diam = calcDiameter(el.geometry);
+  const diam = el._round===false ? 0 : calcDiameter(el.geometry); // no diameter for long tanks
   if(diam > 0) {
     const r=document.createElement('div'); r.className='pu-meta';
     r.innerHTML=`<span class="pu-key">est. diameter</span><span style="font-size:11px;font-weight:600;color:#9ca3af">⌀ ${diam} m <span style="font-size:9px;opacity:.6">(calculated)</span></span>`;
@@ -1215,7 +1205,8 @@ function openTankPopup(el, verified) {
     b.textContent=label; b.addEventListener('click',fn); return b;
   };
   if(content&&!staged){
-    actions.appendChild(makeBtn('✓ Validate','rgba(34,197,94,.15)','#4ade80','rgba(34,197,94,.4)',()=>validateTag(el.type,el.id,content,name||'')));
+    if(needsLpgFix(content)) actions.appendChild(makeBtn('✓ Convert to LPG','rgba(34,197,94,.15)','#4ade80','rgba(34,197,94,.4)',()=>convertLpg(el,name||'')));
+    else actions.appendChild(makeBtn('✓ Validate','rgba(34,197,94,.15)','#4ade80','rgba(34,197,94,.4)',()=>validateTag(el.type,el.id,content,name||'')));
     actions.appendChild(makeBtn('Change tag','rgba(245,158,11,.15)','#fbbf24','rgba(245,158,11,.4)',()=>stageChange(el.type,el.id,content,name||'')));
   } else if(staged){
     actions.appendChild(makeBtn('Update staged','rgba(245,158,11,.15)','#fbbf24','rgba(245,158,11,.4)',()=>updateStaged(el.type,el.id)));
@@ -1334,6 +1325,12 @@ function validateTag(type,id,content,name){
   if(stagedChanges.length>=100){alert('Staging area full.');return;}
   pushStaged({osm_type:type,osm_id:id,name,old_content:content,new_content:content,action:'validated'});
   map.closePopup();
+}
+function convertLpg(el,name){
+  if(stagedChanges.length>=100){alert('Staging area full. Submit these first, then carry on.');return;}
+  pushStaged({osm_type:el.type,osm_id:el.id,name,old_content:el.tags.content,new_content:'LPG',action:'change'});
+  map.closePopup();
+  if(reviewFilter==='lpgfix'&&tankFeatures.some(t=>matchesFilter(t)&&!getStagedChange(t.type,t.id))) nextUnreviewedTank();
 }
 function stageChange(type,id,oldContent,name){
   if(!selectedContent){alert('Select a content type first.');return;}
@@ -1488,15 +1485,21 @@ function nextUnreviewedTank(){
       .sort((a,b) => calcDiameter(b.geometry) - calcDiameter(a.geometry));
   }
 
-  // Priority 3: anything matching filter, unstaged — largest first
+  // Priority 3: anything matching filter, unstaged — largest first, skipped ones last
   if(!pool.length) {
-    pool = tankFeatures
-      .filter(el => matchesFilter(el) && !getStagedChange(el.type,el.id))
-      .sort((a,b) => calcDiameter(b.geometry) - calcDiameter(a.geometry));
+    const left = tankFeatures.filter(el => matchesFilter(el) && !getStagedChange(el.type,el.id));
+    pool = left.filter(el => !(el.tags||{})._skipped);
+    if(!pool.length && left.length) { left.forEach(el => { delete el.tags._skipped; }); pool = left; } // second pass
+    pool.sort((a,b) => calcDiameter(b.geometry) - calcDiameter(a.geometry));
+  }
+  // Converting spellings is quicker tank by tank through each site than by size.
+  if(reviewFilter==='lpgfix') {
+    const c = map.getCenter();
+    pool.sort((a,b) => distM(c.lat,c.lng,a._lat,a._lng) - distM(c.lat,c.lng,b._lat,b._lng));
   }
 
   if(!pool.length){
-    alert(reviewFilter==='all' ? 'No unreviewed tanks left.' : `No tanks left to review for filter "${reviewFilter}".`);
+    alert(reviewFilter==='all' ? 'No unreviewed tanks left.' : reviewFilter==='lpgfix' ? 'No lowercase lpg tanks left to convert.' : `No tanks left to review for filter "${reviewFilter}".`);
     return;
   }
   const el = pool[0]; // always take the largest
@@ -1722,7 +1725,7 @@ function handleMobNext(e) {
   nextUnreviewedTank();
 }
 function handleMobFilter(e) {
-  const order=['all',...(candidates.length?['missing']:[]),'untagged','oil','fuel','gas','LNG','LPG','water'];
+  const order=['all',...(candidates.length?['missing']:[]),'untagged','oil','fuel','gas','LNG','LPG',...(tankFeatures.some(t=>needsLpgFix((t.tags||{}).content))?['lpgfix']:[]),'water'];
   const next=order[(order.indexOf(reviewFilter)+1)%order.length];
   setReviewFilter(next);
   const sel=document.getElementById('review-filter'); if(sel) sel.value=next;
